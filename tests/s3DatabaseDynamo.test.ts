@@ -214,6 +214,59 @@ describe('S3Database', () => {
       expect(cmd.input.Item.token).toBe('jwt-abc');
     });
 
+    test('saveToken writes no expires attribute when no TTL is configured', async () => {
+      dynamoSendSpy.mockResolvedValue({});
+      const db = createDb();
+
+      await db.saveToken({
+        user: 'admin',
+        key: 'tok-123',
+        token: 'jwt-abc',
+        readonly: false,
+        created: 1700000000000,
+      } as any);
+
+      const cmd = dynamoSendSpy.mock.calls[0][0];
+      expect(cmd.input.Item).not.toHaveProperty('expires');
+    });
+
+    test('saveToken sets expires in epoch SECONDS when a TTL is configured', async () => {
+      dynamoSendSpy.mockResolvedValue({});
+      const cfg = makeDbConfig() as any;
+      cfg.store['aws-s3-storage'].dynamoTokenTtlSeconds = 2592000; // 30d
+      const db = new S3Database(cfg, {logger, config: cfg});
+
+      await db.saveToken({
+        user: 'admin',
+        key: 'tok-123',
+        token: 'jwt-abc',
+        readonly: false,
+        created: 1700000000000,
+      } as any);
+
+      const cmd = dynamoSendSpy.mock.calls[0][0];
+      // milliseconds -> seconds, then + ttl. Not milliseconds + ttl.
+      expect(cmd.input.Item.expires).toBe(1700000000 + 2592000);
+    });
+
+    test('saveToken omits expires when created is not a usable number', async () => {
+      dynamoSendSpy.mockResolvedValue({});
+      const cfg = makeDbConfig() as any;
+      cfg.store['aws-s3-storage'].dynamoTokenTtlSeconds = 2592000;
+      const db = new S3Database(cfg, {logger, config: cfg});
+
+      await db.saveToken({
+        user: 'admin',
+        key: 'tok-123',
+        token: 'jwt-abc',
+        readonly: false,
+        created: '2025-01-01',
+      } as any);
+
+      const cmd = dynamoSendSpy.mock.calls[0][0];
+      expect(cmd.input.Item).not.toHaveProperty('expires');
+    });
+
     test('deleteToken removes token from DynamoDB', async () => {
       dynamoSendSpy.mockResolvedValue({});
       const db = createDb();
