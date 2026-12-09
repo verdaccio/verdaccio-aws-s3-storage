@@ -14,4 +14,9 @@ export interface S3Config extends Config {
   dynamoTableName: string;
   dynamoEndpoint?: string;
   dynamoRegion?: string;
+  /** Seconds after `created` at which a token row becomes eligible for
+   *  DynamoDB TTL deletion. Unset = no `expires` attribute is written and
+   *  rows live forever. Set it to the registry's
+   *  `security.api.jwt.sign.expiresIn`, plus any grace you want. */
+  dynamoTokenTtlSeconds?: number;
 }

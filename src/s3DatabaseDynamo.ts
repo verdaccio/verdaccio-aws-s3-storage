@@ -16,6 +16,7 @@ export default class S3DatabaseDynamo {
   private s3: S3Client;
   private dynamo: DynamoDBDocumentClient;
   private tableName: string;
+  private tokenTtlSeconds?: number;
 
   public constructor(config: S3Config, logger: Logger, s3: S3Client) {
     this.logger = logger;
@@ -24,6 +25,11 @@ export default class S3DatabaseDynamo {
 
     this.dynamo = createDynamoClient(this.config);
     this.tableName = this.config.dynamoTableName;
+    // The table's TTL attribute must be named `expires` for this to bite.
+    this.tokenTtlSeconds =
+      typeof this.config.dynamoTokenTtlSeconds === 'number' && this.config.dynamoTokenTtlSeconds > 0
+        ? this.config.dynamoTokenTtlSeconds
+        : undefined;
   }
 
   public async init(): Promise<void> {
@@ -203,6 +209,16 @@ export default class S3DatabaseDynamo {
     return Promise.resolve([]);
   }
 
+  /** DynamoDB TTL wants epoch SECONDS; verdaccio's `created` is milliseconds.
+   *  Returns nothing when no TTL is configured, or when `created` is not a
+   *  usable number — a wrong `expires` would reap a live token. */
+  private expiresAttr(token: Token): {expires?: number} {
+    if (!this.tokenTtlSeconds) return {};
+    const createdMs = Number(token.created);
+    if (!Number.isFinite(createdMs) || createdMs <= 0) return {};
+    return {expires: Math.floor(createdMs / 1000) + this.tokenTtlSeconds};
+  }
+
   public async saveToken(token: Token): Promise<void> {
     debug('saveToken user=%o key=%o table=%o', token.user, token.key, this.tableName);
     this.logger.trace(
@@ -220,6 +236,7 @@ export default class S3DatabaseDynamo {
           token: token.token,
           readonly: token.readonly,
           created: token.created,
+          ...this.expiresAttr(token),
         },
       })
     );
@@ -255,15 +272,37 @@ export default class S3DatabaseDynamo {
       {user: filter.user, table: this.tableName},
       'aws-s3-storage: [readTokens] querying tokens for user=@{user}'
     );
-    const result = await this.dynamo.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: 'pk = :pk',
-        ExpressionAttributeValues: {':pk': `TOKEN#${filter.user}`},
-      })
-    );
+    // DynamoDB caps a Query response at 1MB. A user with enough tokens spills
+    // past that, and an unpaginated read silently returns only the
+    // lexicographically-earliest subset: verdaccio then reports any token
+    // sorting after the cutoff as missing and answers 403.
+    const items: Record<string, unknown>[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    let pages = 0;
 
-    const tokens = (result.Items || []).map((item) => ({
+    do {
+      const result = await this.dynamo.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          KeyConditionExpression: 'pk = :pk',
+          ExpressionAttributeValues: {':pk': `TOKEN#${filter.user}`},
+          ExclusiveStartKey: startKey,
+        })
+      );
+      items.push(...((result.Items || []) as Record<string, unknown>[]));
+      startKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+      pages += 1;
+    } while (startKey);
+
+    if (pages > 1) {
+      this.logger.warn(
+        {user: filter.user, count: items.length, pages},
+        'aws-s3-storage: [readTokens] user=@{user} has @{count} tokens spanning @{pages} pages; ' +
+          'every authenticated request reads them all — prune revoked tokens'
+      );
+    }
+
+    const tokens = items.map((item) => ({
       user: item.user as string,
       key: item.sk as string,
       token: item.token as string,
