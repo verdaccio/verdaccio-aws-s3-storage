@@ -405,5 +405,57 @@ describe('S3Database (bucket storage)', () => {
       const tokens = await db.readTokens({user: 'nobody'});
       expect(tokens).toEqual([]);
     });
+
+    describe('with a database file that has no tokens key', () => {
+      // verdaccio-aws-s3-storage 10.x wrote only the list and the secret.
+      function createDbWithoutTokens() {
+        s3SendSpy = createFakeS3((cmd) => {
+          if (cmd instanceof GetObjectCommand) {
+            return {
+              Body: {
+                transformToString: async () =>
+                  JSON.stringify({list: ['pkg-a'], secret: 'old-secret'}),
+              },
+            };
+          }
+          return {};
+        }).send;
+        return createDb();
+      }
+
+      test('readTokens returns an empty array', async () => {
+        const db = createDbWithoutTokens();
+        await db.init();
+
+        expect(await db.readTokens({user: 'admin'})).toEqual([]);
+      });
+
+      test('saveToken persists the token with the existing list and secret', async () => {
+        const db = createDbWithoutTokens();
+        await db.init();
+        s3SendSpy.mockClear();
+
+        await db.saveToken({
+          user: 'admin',
+          key: 'tok-123',
+          token: 'jwt-abc',
+          readonly: false,
+          created: '2025-01-01',
+        } as any);
+        await flushAsync();
+
+        const body = getPutBody(s3SendSpy);
+        expect(body.list).toEqual(['pkg-a']);
+        expect(body.secret).toBe('old-secret');
+        expect(body.tokens).toHaveLength(1);
+      });
+
+      test('deleteToken succeeds', async () => {
+        const db = createDbWithoutTokens();
+        await db.init();
+
+        await expect(db.deleteToken('admin', 'tok-123')).resolves.toBeUndefined();
+      });
+    });
   });
 });
