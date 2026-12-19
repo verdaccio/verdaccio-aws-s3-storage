@@ -207,7 +207,8 @@ export default class S3DatabaseBucket {
         {packageName: data.name, count: data.list.length},
         'aws-s3-storage: [_getData] loaded package=@{packageName} with @{count} packages'
       );
-      return data;
+      // Files written by 10.x have no tokens key.
+      return {secret: '', list: [], tokens: [], ...data};
     } catch (err: any) {
       debug('_getData JSON parse error for key=%o bodyLength=%d', key, bodyStr.length);
       this.logger.trace(
