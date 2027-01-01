@@ -39,7 +39,7 @@ jobs:
           node-version-file: '.nvmrc'
       - name: install pnpm
         run: |
-          npm install --global corepack@latest
+          npm install --global corepack@latest --min-release-age=7
           corepack enable
           corepack install
       - name: install dependencies
@@ -77,7 +77,7 @@ jobs:
           node-version-file: '.nvmrc'
       - name: install pnpm
         run: |
-          npm install --global corepack@latest
+          npm install --global corepack@latest --min-release-age=7
           corepack enable
           corepack install
       - name: install dependencies
